@@ -1,0 +1,12 @@
+{
+  "name": "uzcraft-afk-bot",
+  "version": "2.0.0",
+  "description": "Multi-account Minecraft AFK bot with auto captcha solving via Claude Vision",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "mineflayer": "^4.23.0"
+  }
+}
