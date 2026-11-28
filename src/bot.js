@@ -2,11 +2,13 @@ const mineflayer = require('mineflayer');
 const { MC_HOST, MC_PORT, MC_VERSION } = require('./config');
 const { sleep, randomDelay, extractNbtText } = require('./utils');
 const { dropAllItems } = require('./inventory');
+const { applyMapPacketToBuffer, mapDataToPngBuffer } = require('./captcha');
 const state = require('./state');
 
-function getNotifyOwner() { return require('./telegram').notifyOwner; }
-function getScheduleReconnect() { return require('./reconnect').scheduleReconnect; }
-function getCleanupTimers() { return require('./reconnect').cleanupAccountTimers; }
+function getNotifyOwner()      { return require('./telegram').notifyOwner; }
+function getSendTgPhoto()      { return require('./telegram').sendTgPhotoBuffer; }
+function getScheduleReconnect(){ return require('./reconnect').scheduleReconnect; }
+function getCleanupTimers()    { return require('./reconnect').cleanupAccountTimers; }
 
 function startAccountBot(acc) {
   getCleanupTimers()(acc);
@@ -28,7 +30,6 @@ function startAccountBot(acc) {
 
   let loginSent        = false;
   let captchaTriggered = false;
-  let spawned          = false;
 
   // ==============================================================
   // LOGIN
@@ -40,7 +41,6 @@ function startAccountBot(acc) {
 
     console.log(`[CMD:${acc.config.username}] /login yuborilmoqda...`);
     bot.chat(`/login ${acc.config.password}`);
-
     setTimeout(() => { if (acc.bot===bot) bot.chat('/server anarxiya2'); }, 6000);
     setTimeout(() => { if (acc.bot===bot) bot.chat('/pay casxuz 1m'); },   14000);
     setTimeout(() => { if (acc.bot===bot) bot.chat('/tpa casxuz'); },       19000);
@@ -52,23 +52,112 @@ function startAccountBot(acc) {
   };
 
   // ==============================================================
-  // CAPTCHA — Telegram ga xabar yuborish
+  // CAPTCHA MODE — Telegram ga rasm + matn yuborish
   // ==============================================================
   function enterCaptchaMode(captchaText) {
     if (captchaTriggered || loginSent) return;
     captchaTriggered      = true;
     acc.awaitingUserInput = true;
 
-    console.log(`[CAPTCHA:${acc.config.username}] "${captchaText}"`);
+    console.log(`[CAPTCHA:${acc.config.username}] Captcha aniqlandi: "${captchaText}"`);
+
+    // Darhol matn xabar yuborish
     getNotifyOwner()(
-      `🧩 [${acc.config.username}] CAPTCHA!\n\n` +
-      `📋 Server:\n"${captchaText}"\n\n` +
-      `✏️ Javobni yozing:`
+      `🧩 [${acc.config.username}] CAPTCHA!\n` +
+      `📋 "${captchaText}"\n\n` +
+      `⏳ Xarita rasmi yuklanmoqda... (3-5 soniya kuting)`
+    );
+
+    // 3 soniyadan keyin xaritani yuborish urinish
+    setTimeout(() => sendMapIfReady(captchaText), 3000);
+    setTimeout(() => sendMapIfReady(captchaText), 6000);
+    setTimeout(() => sendMapIfReady(captchaText), 9000);
+  }
+
+  // Xarita tayyor bo'lsa rasm yuborish
+  async function sendMapIfReady(captchaText) {
+    if (!acc.awaitingUserInput || acc.mapSentToUser) return;
+    if (!acc.hasMapPixels || !acc.mapCanvas) {
+      // Xarita hali kelmagan
+      if (!acc.promptSentToUser) {
+        acc.promptSentToUser = true;
+        console.log(`[CAPTCHA:${acc.config.username}] Xarita paketi kelmadi — matn javob kutilmoqda`);
+        getNotifyOwner()(
+          `⚠️ [${acc.config.username}] Xarita paketi kelmadi.\n` +
+          `Javobni to'g'ridan yozing:`
+        );
+      }
+      return;
+    }
+
+    const png = mapDataToPngBuffer(acc.mapCanvas, 3);
+    if (!png) return;
+
+    acc.mapSentToUser = true;
+    console.log(`[CAPTCHA:${acc.config.username}] Xarita rasmi Telegram ga yuborilmoqda...`);
+
+    const { OWNER_ID } = require('./config');
+    await getSendTgPhoto()(
+      OWNER_ID,
+      png,
+      `🧩 [${acc.config.username}] captcha rasmi!\nJavobni yozing:`
     );
   }
 
   // ==============================================================
-  // CHAT — har qanday xabar kelyapti (spawn dan oldin ham)
+  // MAP PAKET LISTENERI — mineflayer raw packet
+  // ==============================================================
+  if (bot._client) {
+    bot._client.on('packet', (data, meta) => {
+      if (acc.bot !== bot) return;
+      if (!meta || !meta.name) return;
+
+      // map paket nomlarini tekshirish
+      const name = meta.name.toLowerCase();
+      if (!name.includes('map')) return;
+
+      console.log(`[MAP PACKET:${acc.config.username}] paket: ${meta.name}`);
+
+      // Turli versiyalarda paket tuzilmasi farq qiladi
+      let pixelData = null;
+      let columns = 128, rows = 128, x = 0, y = 0;
+
+      // 1.17+ versiya formati
+      if (data.colorPatch) {
+        const cp = data.colorPatch;
+        pixelData = cp.data;
+        columns   = cp.columns ?? 128;
+        rows      = cp.rows    ?? 128;
+        x         = cp.x      ?? 0;
+        y         = cp.y      ?? 0;
+      }
+      // Eski format
+      else if (data.data) {
+        pixelData = data.data;
+        columns   = data.columns ?? 128;
+        rows      = data.rows    ?? 128;
+        x         = data.x      ?? 0;
+        y         = data.y      ?? 0;
+      }
+
+      if (!pixelData || !pixelData.length) return;
+
+      const updated = applyMapPacketToBuffer(acc, {
+        columns, rows, x, y, data: pixelData
+      });
+
+      if (updated) {
+        console.log(`[MAP PACKET:${acc.config.username}] canvas yangilandi, hasPixels: ${acc.hasMapPixels}`);
+        // Captcha kutilayotgan bo'lsa rasm yubor
+        if (acc.awaitingUserInput && !acc.mapSentToUser) {
+          setTimeout(() => sendMapIfReady(''), 500);
+        }
+      }
+    });
+  }
+
+  // ==============================================================
+  // CHAT
   // ==============================================================
   bot.on('message', (jsonMsg) => {
     if (acc.bot !== bot) return;
@@ -83,7 +172,6 @@ function startAccountBot(acc) {
 
     const lower = text.toLowerCase();
 
-    // Captcha trigger — bot.entity tekshirmay darhol chaqiramiz
     if (!loginSent && !captchaTriggered) {
       if (
         lower.includes('captcha') ||
@@ -95,7 +183,6 @@ function startAccountBot(acc) {
         return;
       }
 
-      // Login so'rasa captchasiz
       if (
         lower.includes('/login') ||
         lower.includes('/register') ||
@@ -111,11 +198,9 @@ function startAccountBot(acc) {
   // ==============================================================
   bot.once('spawn', () => {
     if (acc.bot !== bot) return;
-    spawned = true;
     console.log(`[BOT:${acc.config.username}] Spawn — ${MC_HOST}`);
     getNotifyOwner()(`🟢 [${acc.config.username}] ${MC_HOST} serveriga kirdi.`);
 
-    // Anti-AFK
     acc.antiAfkInterval = setInterval(() => {
       if (acc.bot !== bot || !bot.entity || acc.awaitingUserInput) return;
       const yaw   = bot.entity.yaw + (Math.random() * 0.4 - 0.2);
@@ -125,7 +210,6 @@ function startAccountBot(acc) {
       setTimeout(() => { if (acc.bot === bot) bot.setControlState('jump', false); }, randomDelay(200, 500));
     }, 45000);
 
-    // Auto drop
     acc.dropItemsInterval = setInterval(() => {
       if (!acc.awaitingUserInput && acc.bot === bot && bot.entity) dropAllItems(acc, false);
     }, 3 * 60 * 1000);
