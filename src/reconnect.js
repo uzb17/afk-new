@@ -1,4 +1,3 @@
-const { notifyOwner } = require('./telegram');
 const { sleep } = require('./utils');
 
 function cleanupAccountTimers(acc) {
@@ -13,18 +12,22 @@ function cleanupAccountTimers(acc) {
 
 function scheduleReconnect(acc, reason) {
   if (acc.isReconnecting) return;
-  acc.isReconnecting        = true;
-  acc.awaitingUserInput     = false;
+  acc.isReconnecting         = true;
+  acc.awaitingUserInput      = false;
   acc.continueAfterUserInput = null;
-  acc.captchaSolving        = false;
+  acc.captchaSolving         = false;
   cleanupAccountTimers(acc);
 
   console.log(`[RECONNECT:${acc.config.username}] ${reason}. 15s dan keyin qayta ulanadi...`);
-  notifyOwner(`⚠️ [${acc.config.username}] ${reason}. 15s dan keyin qayta ulanadi...`);
+
+  // notifyOwner — lazy require (circular dependency dan qochish)
+  try {
+    const { notifyOwner } = require('./telegram');
+    notifyOwner(`⚠️ [${acc.config.username}] ${reason}. 15s dan keyin qayta ulanadi...`);
+  } catch (_) {}
 
   acc.reconnectTimeout = setTimeout(() => {
     acc.isReconnecting = false;
-    // bot.js dan import — circular dependency dan qochish uchun lazy require
     const { startAccountBot } = require('./bot');
     startAccountBot(acc);
   }, 15000);
