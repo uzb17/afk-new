@@ -1,30 +1,16 @@
 const mineflayer = require('mineflayer');
 const { MC_HOST, MC_PORT, MC_VERSION } = require('./config');
 const { sleep, randomDelay, extractNbtText } = require('./utils');
-const { cleanupAccountTimers, scheduleReconnect } = require('./reconnect');
 const { dropAllItems } = require('./inventory');
-const { applyMapPacketToBuffer, processMapCaptcha } = require('./captcha');
 const { notifyOwner, sendTgPhotoBuffer } = require('./telegram');
 const state = require('./state');
 
-// ==============================================================
-// STEP TIMEOUT HELPER (memory-safe: execute bo'lgach arraydan o'chadi)
-// ==============================================================
-function makeStepHelper(acc) {
-  return function addStepTimeout(fn, delay) {
-    let id;
-    id = setTimeout(() => {
-      // Arraydan o'chirish
-      const idx = acc.stepTimeouts.indexOf(id);
-      if (idx !== -1) acc.stepTimeouts.splice(idx, 1);
-      // Faqat hali ham shu bot ulangan bo'lsa chaqir
-      if (acc.bot && bot && acc.bot === bot && bot.entity) fn();
-    }, delay);
-    acc.stepTimeouts.push(id);
-    return id;
-  };
-  // bot ni closure dan olamiz — pastda e'lon qilinadi
-  var bot; // lint warning — quyida overwrite qilamiz
+// scheduleReconnect — circular dependency dan qochish uchun lazy require
+function scheduleReconnect(acc, reason) {
+  require('./reconnect').scheduleReconnect(acc, reason);
+}
+function cleanupAccountTimers(acc) {
+  require('./reconnect').cleanupAccountTimers(acc);
 }
 
 // ==============================================================
@@ -33,14 +19,13 @@ function makeStepHelper(acc) {
 function startAccountBot(acc) {
   cleanupAccountTimers(acc);
 
-  // State reset
-  acc.isDropping         = false;
-  acc.awaitingUserInput  = false;
-  acc.captchaSolving     = false;
-  acc.mapCanvas          = null;
-  acc.hasMapPixels       = false;
-  acc.mapSentToUser      = false;
-  acc.promptSentToUser   = false;
+  acc.isDropping        = false;
+  acc.awaitingUserInput = false;
+  acc.captchaSolving    = false;
+  acc.mapCanvas         = null;
+  acc.hasMapPixels      = false;
+  acc.mapSentToUser     = false;
+  acc.promptSentToUser  = false;
 
   const bot = mineflayer.createBot({
     host:     MC_HOST,
@@ -50,10 +35,10 @@ function startAccountBot(acc) {
   });
   acc.bot = bot;
 
-  let loginSent      = false;  // /login yuborildimi?
-  let promptTriggered = false; // captcha rejimiga kirdikmi?
+  let loginSent       = false;
+  let captchaTriggered = false;
 
-  // ---- addStepTimeout (closure orqali bot ni oladi) ----
+  // addStepTimeout — faqat bot hali ham ulangan bo'lsa ishga tushadi
   const addStepTimeout = (fn, delay) => {
     let id;
     id = setTimeout(() => {
@@ -71,6 +56,7 @@ function startAccountBot(acc) {
   function runLoginAndCommands() {
     if (loginSent || acc.bot !== bot || !bot.entity) return;
     loginSent = true;
+    acc.awaitingUserInput = false;
 
     console.log(`[CMD:${acc.config.username}] /login yuborilmoqda...`);
     bot.chat(`/login ${acc.config.password}`);
@@ -91,104 +77,30 @@ function startAccountBot(acc) {
     }, 19000);
   }
 
-  // Foydalanuvchi manual captcha javob yuborgandan keyin davom etish
   acc.continueAfterUserInput = () => {
     if (acc.bot !== bot || !bot.entity) return;
     runLoginAndCommands();
   };
 
   // ==============================================================
-  // CAPTCHA REJIMI
+  // CAPTCHA REJIMI — frokamc.uz CHAT CAPTCHA
+  // Bu server xarita emas, chat orqali matn captcha ishlatadi.
+  // Bot captcha xabarini ko'rsa → Telegram ga yuboradi →
+  // Foydalanuvchi javob yozadi → bot chatga yuboradi → login davom etadi
   // ==============================================================
-  async function enterCaptchaMode(reasonText = '') {
-    // Agar login allaqachon yuborilgan yoki captcha jarayoni boshlangan bo'lsa — o'tkazib yuborish
-    if (loginSent || promptTriggered || acc.bot !== bot || !bot.entity) return;
-    promptTriggered       = true;
+  async function enterCaptchaMode(captchaText) {
+    if (captchaTriggered || loginSent || acc.bot !== bot || !bot.entity) return;
+    captchaTriggered      = true;
     acc.awaitingUserInput = true;
 
-    console.log(`[CAPTCHA:${acc.config.username}] Captcha rejimi. Auto yechish uriniladi...`);
+    console.log(`[CAPTCHA:${acc.config.username}] Captcha aniqlandi: "${captchaText}"`);
 
-    // --- Bot kamerasi pastga (xarita ko'rinsin) ---
-    try { await bot.look(bot.entity.yaw, Math.PI / 2, false); } catch (_) {}
-    await sleep(600);
-
-    // --- Bir necha marta urinib xarita paketini kutamiz ---
-    const MAX_WAIT_MS  = 8000;  // 8 soniya xarita paketini kutamiz
-    const CHECK_INTERVAL = 300;
-    let waited = 0;
-
-    while (!acc.hasMapPixels && waited < MAX_WAIT_MS) {
-      if (acc.bot !== bot || !bot.entity) return;
-      await sleep(CHECK_INTERVAL);
-      waited += CHECK_INTERVAL;
-    }
-
-    // --- processMapCaptcha: auto yoki manual ---
-    const result = await processMapCaptcha(acc, sendTgPhotoBuffer, notifyOwner, reasonText);
-
-    if (result.solved && result.answer) {
-      // ✅ AUTO yechildi — chatga javob yoz
-      await sleep(500);
-      if (acc.bot === bot && bot.entity) {
-        bot.chat(result.answer);
-        console.log(`[CAPTCHA:${acc.config.username}] Auto javob chat ga yuborildi: "${result.answer}"`);
-        acc.awaitingUserInput = false;
-
-        // 3 soniya kuting, keyin login davom etsin
-        await sleep(3000);
-        runLoginAndCommands();
-      }
-    } else {
-      // ⏳ MANUAL — Telegram ga rasm yuborildi, foydalanuvchi javobini kutamiz
-      // continueAfterUserInput → Telegram handler chaqiradi
-      console.log(`[CAPTCHA:${acc.config.username}] Manual rejim — Telegram javob kutilmoqda...`);
-    }
-  }
-
-  // ==============================================================
-  // MAP PAKET LISTENERI
-  // ==============================================================
-  if (bot._client) {
-    bot._client.on('packet', (data, meta) => {
-      if (!meta?.name?.includes('map')) return;
-      if (acc.bot !== bot) return;
-
-      // Paket tuzilmasini normallashtirish
-      const patch = data.colorPatch || data;
-      const pixelBuffer =
-        (Buffer.isBuffer(patch.data) && patch.data) ||
-        (Buffer.isBuffer(data.data)  && data.data)  ||
-        null;
-      if (!pixelBuffer) return;
-
-      const normalizedPacket = {
-        columns: patch.columns ?? 128,
-        rows:    patch.rows    ?? 128,
-        x:       patch.x      ?? 0,
-        y:       patch.y      ?? 0,
-        data:    pixelBuffer,
-      };
-
-      const updated = applyMapPacketToBuffer(acc, normalizedPacket);
-
-      // Xarita yangilandi va captcha kutilmoqda — qayta urinib ko'r
-      if (updated && acc.awaitingUserInput && !acc.mapSentToUser && !acc.captchaSolving) {
-        setTimeout(async () => {
-          if (acc.bot !== bot || !bot.entity) return;
-          const result = await processMapCaptcha(acc, sendTgPhotoBuffer, notifyOwner);
-          if (result.solved && result.answer) {
-            await sleep(500);
-            if (acc.bot === bot && bot.entity) {
-              bot.chat(result.answer);
-              console.log(`[CAPTCHA:${acc.config.username}] Map yangilandi — auto javob: "${result.answer}"`);
-              acc.awaitingUserInput = false;
-              await sleep(3000);
-              runLoginAndCommands();
-            }
-          }
-        }, 400);
-      }
-    });
+    // Telegram ga captcha xabarini yuborish
+    notifyOwner(
+      `🧩 [${acc.config.username}] CAPTCHA!\n\n` +
+      `📋 Server xabari:\n"${captchaText}"\n\n` +
+      `✏️ Captcha javobini shu yerga yozib yuboring:`
+    );
   }
 
   // ==============================================================
@@ -198,14 +110,6 @@ function startAccountBot(acc) {
     if (acc.bot !== bot) return;
     console.log(`[BOT:${acc.config.username}] Spawn — ${MC_HOST}`);
     notifyOwner(`🟢 [${acc.config.username}] ${MC_HOST} serveriga kirdi.`);
-
-    // 1.5 soniya kutib captcha tekshiruv boshlash
-    // (server captcha xabarni 1-2 soniya ichida yuboradi)
-    addStepTimeout(() => {
-      if (!loginSent && !promptTriggered) {
-        enterCaptchaMode('Spawn dan keyin avtomatik tekshiruv');
-      }
-    }, 1500);
 
     // Anti-AFK: har 45 soniyada kichik harakat
     acc.antiAfkInterval = setInterval(() => {
@@ -219,7 +123,7 @@ function startAccountBot(acc) {
       }, randomDelay(200, 500));
     }, 45000);
 
-    // Auto drop: har 3 daqiqada inventarni tozalash
+    // Auto drop: har 3 daqiqada
     acc.dropItemsInterval = setInterval(() => {
       if (!acc.awaitingUserInput && acc.bot === bot && bot.entity) {
         dropAllItems(acc, false);
@@ -228,7 +132,7 @@ function startAccountBot(acc) {
   });
 
   // ==============================================================
-  // CHAT XABARLARI — captcha trigger va relay
+  // CHAT — captcha aniqlash va relay
   // ==============================================================
   bot.on('message', (jsonMsg) => {
     if (acc.bot !== bot) return;
@@ -236,29 +140,33 @@ function startAccountBot(acc) {
     if (!text) return;
     console.log(`[CHAT:${acc.config.username}]`, text);
 
-    // Chat relay (Telegram ga yuborish)
-    if (state.chatRelayEnabled && acc.config.username) {
+    // Chat relay
+    if (state.chatRelayEnabled) {
       state.chatBuffer.push(`[${acc.config.username}] ${text}`);
     }
 
-    // Chat orqali captcha trigger (map paketi kelmagan holat uchun)
     const lower = text.toLowerCase();
-    if (
-      !loginSent && !promptTriggered &&
-      (
-        lower.includes('captcha')    ||
-        lower.includes('urinish')    ||
-        lower.includes('/register')  ||
-        lower.includes('/login')     ||
-        lower.includes('verify')     ||
-        lower.includes('tekshir')    ||
-        lower.includes('kod')        ||
-        lower.includes('yozing')
-      )
-    ) {
-      addStepTimeout(() => {
-        enterCaptchaMode(text);
-      }, 600);
+
+    // frokamc.uz captcha triggerlari
+    const isCaptcha =
+      lower.includes('captcha') ||
+      lower.includes('urinish') ||
+      lower.includes('bot-filtr') ||
+      lower.includes('iltimos');   // "iltimos captchani yeching"
+
+    if (isCaptcha && !loginSent && !captchaTriggered) {
+      addStepTimeout(() => enterCaptchaMode(text), 300);
+      return;
+    }
+
+    // /login yoki /register so'rasa — captcha yo'q, to'g'ri login
+    const needsLogin =
+      lower.includes('/login') ||
+      lower.includes('/register') ||
+      lower.includes('kirish uchun');
+
+    if (needsLogin && !loginSent && !captchaTriggered) {
+      addStepTimeout(() => runLoginAndCommands(), 1000);
     }
   });
 
@@ -276,7 +184,7 @@ function startAccountBot(acc) {
 
     const clean = parsed.replace(/\s+/g, ' ').trim();
     console.log(`[KICKED:${acc.config.username}]`, clean);
-    notifyOwner(`🚫 [${acc.config.username}] kick:\n${clean.slice(0, 1000)}`);
+    notifyOwner(`🚫 [${acc.config.username}] kick:\n${clean.slice(0, 500)}`);
     acc.bot = null;
     scheduleReconnect(acc, 'Kick qilindi');
   });
