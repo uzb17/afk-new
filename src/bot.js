@@ -38,7 +38,6 @@ function startAccountBot(acc) {
     if (loginSent) return;
     loginSent = true;
     acc.awaitingUserInput = false;
-
     console.log(`[CMD:${acc.config.username}] /login yuborilmoqda...`);
     bot.chat(`/login ${acc.config.password}`);
     setTimeout(() => { if (acc.bot===bot) bot.chat('/server anarxiya2'); }, 6000);
@@ -52,39 +51,16 @@ function startAccountBot(acc) {
   };
 
   // ==============================================================
-  // CAPTCHA MODE — Telegram ga rasm + matn yuborish
+  // RASM YUBORISH
   // ==============================================================
-  function enterCaptchaMode(captchaText) {
-    if (captchaTriggered || loginSent) return;
-    captchaTriggered      = true;
-    acc.awaitingUserInput = true;
-
-    console.log(`[CAPTCHA:${acc.config.username}] Captcha aniqlandi: "${captchaText}"`);
-
-    // Darhol matn xabar yuborish
-    getNotifyOwner()(
-      `🧩 [${acc.config.username}] CAPTCHA!\n` +
-      `📋 "${captchaText}"\n\n` +
-      `⏳ Xarita rasmi yuklanmoqda... (3-5 soniya kuting)`
-    );
-
-    // 3 soniyadan keyin xaritani yuborish urinish
-    setTimeout(() => sendMapIfReady(captchaText), 3000);
-    setTimeout(() => sendMapIfReady(captchaText), 6000);
-    setTimeout(() => sendMapIfReady(captchaText), 9000);
-  }
-
-  // Xarita tayyor bo'lsa rasm yuborish
-  async function sendMapIfReady(captchaText) {
-    if (!acc.awaitingUserInput || acc.mapSentToUser) return;
+  async function sendMapPhoto() {
+    if (acc.mapSentToUser) return;
     if (!acc.hasMapPixels || !acc.mapCanvas) {
-      // Xarita hali kelmagan
+      // Xarita yo'q — matn so'raymiz
       if (!acc.promptSentToUser) {
         acc.promptSentToUser = true;
-        console.log(`[CAPTCHA:${acc.config.username}] Xarita paketi kelmadi — matn javob kutilmoqda`);
         getNotifyOwner()(
-          `⚠️ [${acc.config.username}] Xarita paketi kelmadi.\n` +
-          `Javobni to'g'ridan yozing:`
+          `⚠️ [${acc.config.username}] Xarita kelmadi.\nJavobni to'g'ridan yozing:`
         );
       }
       return;
@@ -94,45 +70,75 @@ function startAccountBot(acc) {
     if (!png) return;
 
     acc.mapSentToUser = true;
-    console.log(`[CAPTCHA:${acc.config.username}] Xarita rasmi Telegram ga yuborilmoqda...`);
+    console.log(`[CAPTCHA:${acc.config.username}] PNG rasm yuborilmoqda (${png.length} bytes)...`);
 
     const { OWNER_ID } = require('./config');
-    await getSendTgPhoto()(
-      OWNER_ID,
-      png,
-      `🧩 [${acc.config.username}] captcha rasmi!\nJavobni yozing:`
-    );
+    try {
+      await getSendTgPhoto()(
+        OWNER_ID,
+        png,
+        `🧩 [${acc.config.username}] captcha rasmi!\nJavobni yozing:`
+      );
+      console.log(`[CAPTCHA:${acc.config.username}] Rasm muvaffaqiyatli yuborildi!`);
+    } catch (err) {
+      console.log(`[CAPTCHA:${acc.config.username}] Rasm yuborishda xato:`, err.message);
+    }
   }
 
   // ==============================================================
-  // MAP PAKET LISTENERI — mineflayer raw packet
+  // CAPTCHA MODE
+  // ==============================================================
+  function enterCaptchaMode(captchaText) {
+    if (captchaTriggered || loginSent) return;
+    captchaTriggered      = true;
+    acc.awaitingUserInput = true;
+
+    console.log(`[CAPTCHA:${acc.config.username}] "${captchaText}"`);
+    console.log(`[CAPTCHA:${acc.config.username}] hasMapPixels: ${acc.hasMapPixels}`);
+
+    // Xarita allaqachon to'ldirilgan bo'lsa — darhol yuborish
+    if (acc.hasMapPixels && acc.mapCanvas) {
+      console.log(`[CAPTCHA:${acc.config.username}] Xarita tayyor — darhol yuborilmoqda...`);
+      sendMapPhoto();
+    } else {
+      // Xarita kutilmoqda — matn xabar
+      console.log(`[CAPTCHA:${acc.config.username}] Xarita yo'q — kutilmoqda...`);
+      getNotifyOwner()(
+        `🧩 [${acc.config.username}] CAPTCHA!\n` +
+        `⏳ Xarita yuklanmoqda...`
+      );
+      // Biroz kutib qayta urinish
+      setTimeout(() => sendMapPhoto(), 2000);
+      setTimeout(() => sendMapPhoto(), 5000);
+    }
+  }
+
+  // ==============================================================
+  // MAP PAKET LISTENERI
   // ==============================================================
   if (bot._client) {
     bot._client.on('packet', (data, meta) => {
       if (acc.bot !== bot) return;
       if (!meta || !meta.name) return;
 
-      // map paket nomlarini tekshirish
       const name = meta.name.toLowerCase();
       if (!name.includes('map')) return;
 
-      console.log(`[MAP PACKET:${acc.config.username}] paket: ${meta.name}`);
+      // Faqat "map" paketini qayta ishlash (map_chunk emas — bu world chunk)
+      if (name !== 'map') return;
 
-      // Turli versiyalarda paket tuzilmasi farq qiladi
+      console.log(`[MAP:${acc.config.username}] map paketi keldi`);
+
       let pixelData = null;
       let columns = 128, rows = 128, x = 0, y = 0;
 
-      // 1.17+ versiya formati
       if (data.colorPatch) {
-        const cp = data.colorPatch;
-        pixelData = cp.data;
-        columns   = cp.columns ?? 128;
-        rows      = cp.rows    ?? 128;
-        x         = cp.x      ?? 0;
-        y         = cp.y      ?? 0;
-      }
-      // Eski format
-      else if (data.data) {
+        pixelData = data.colorPatch.data;
+        columns   = data.colorPatch.columns ?? 128;
+        rows      = data.colorPatch.rows    ?? 128;
+        x         = data.colorPatch.x       ?? 0;
+        y         = data.colorPatch.y       ?? 0;
+      } else if (data.data) {
         pixelData = data.data;
         columns   = data.columns ?? 128;
         rows      = data.rows    ?? 128;
@@ -140,18 +146,17 @@ function startAccountBot(acc) {
         y         = data.y      ?? 0;
       }
 
-      if (!pixelData || !pixelData.length) return;
+      if (!pixelData || !pixelData.length) {
+        console.log(`[MAP:${acc.config.username}] pixelData bo'sh`);
+        return;
+      }
 
-      const updated = applyMapPacketToBuffer(acc, {
-        columns, rows, x, y, data: pixelData
-      });
+      const updated = applyMapPacketToBuffer(acc, { columns, rows, x, y, data: pixelData });
+      console.log(`[MAP:${acc.config.username}] canvas yangilandi: ${updated}, hasPixels: ${acc.hasMapPixels}`);
 
-      if (updated) {
-        console.log(`[MAP PACKET:${acc.config.username}] canvas yangilandi, hasPixels: ${acc.hasMapPixels}`);
-        // Captcha kutilayotgan bo'lsa rasm yubor
-        if (acc.awaitingUserInput && !acc.mapSentToUser) {
-          setTimeout(() => sendMapIfReady(''), 500);
-        }
+      // Captcha kutilayotgan va rasm hali yuborilmagan bo'lsa — yuborish
+      if (updated && acc.awaitingUserInput && !acc.mapSentToUser) {
+        sendMapPhoto();
       }
     });
   }
